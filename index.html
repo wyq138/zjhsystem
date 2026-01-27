@@ -1,4 +1,4 @@
-<!DOCTYPE html>
+﻿<!DOCTYPE html>
 <html lang="zh-CN">
 <head>
     <meta charset="UTF-8">
@@ -331,6 +331,7 @@
                 </select>
             </div>
             <div class="btn-group">
+                <button class="btn btn-secondary" onclick="importAllData()"><i class="fa fa-upload"></i> 导入账号</button>
                 <button class="btn btn-primary" id="mainBtn" onclick="handleLogin()">登录系统</button>
             </div>
         </div>
@@ -342,7 +343,7 @@
                 <div class="user-info" id="currentUser">当前登录：暂无</div>
                 <div class="btn-group">
                     <button class="btn btn-sm btn-secondary" onclick="showTab('personal')"><i class="fa fa-user"></i> 个人设置</button>
-                    <button class="btn btn-sm btn-secondary" onclick="importAllData()"><i class="fa fa-upload"></i> 导入数据</button>
+                    <button class="btn btn-sm btn-secondary" onclick="exportAllData()"><i class="fa fa-download"></i> 导出账号</button>
                     <button class="btn btn-sm btn-secondary" onclick="logout()"><i class="fa fa-sign-out"></i> 退出</button>
                 </div>
             </div>
@@ -624,6 +625,33 @@
         let isAdmin = false, currentUser = '', myChart = null, currentBedIndex = -1;
         // 缓存常用DOM元素
         const $accountSelect = document.getElementById('accountSelect'), $addAccountBox = document.getElementById('addAccountBox'), $mainBtn = document.getElementById('mainBtn');
+        
+        // 页面加载时检查登录状态
+        window.onload = function() {
+            const savedLogin = localStorage.getItem('currentLogin');
+            if(savedLogin) {
+                const loginInfo = JSON.parse(savedLogin);
+                const accounts = JSON.parse(localStorage.getItem('accounts') || '[]');
+                const user = accounts.find(item => item.name === loginInfo.name);
+                if(user && user.pwd === loginInfo.pwd) {
+                    isAdmin = user.level === 'admin';
+                    currentUser = user.name;
+                    document.getElementById('loginPage').style.display = 'none';
+                    document.getElementById('mainPage').style.display = 'block';
+                    document.getElementById('currentUser').innerText = `当前登录：${currentUser}（${isAdmin?'管理员':'医生'}）`;
+                    if(isAdmin) {
+                        document.querySelectorAll('.doctor-tab').forEach(item => item.classList.add('hidden'));
+                        document.querySelectorAll('.admin-tab').forEach(item => item.classList.remove('hidden'));
+                        document.getElementById('adminPwdBox').classList.remove('hidden');
+                    } else {
+                        document.querySelectorAll('.doctor-tab').forEach(item => item.classList.remove('hidden'));
+                        document.querySelectorAll('.admin-tab').forEach(item => item.classList.add('hidden'));
+                        document.getElementById('adminPwdBox').classList.add('hidden');
+                    }
+                    loadAllLists();
+                }
+            }
+        };
 
         // 初始化账号选择框-显纯账号名
         function initAccountSelect() {
@@ -661,6 +689,8 @@
             const accounts = JSON.parse(localStorage.getItem('accounts') || '[]'), user = accounts[accountIdx];
             if(user.pwd !== inputPwd) return alert('密码错误！');
             currentUser = user.name; isAdmin = user.level === 'admin';
+            // 保存登录状态到localStorage
+            localStorage.setItem('currentLogin', JSON.stringify({name: user.name, pwd: user.pwd, level: user.level}));
             document.getElementById('loginPage').style.display = 'none';
             document.getElementById('mainPage').style.display = 'block';
             document.getElementById('currentUser').innerText = `当前登录：${currentUser}（${isAdmin?'管理员':'医生'}）`;
@@ -698,6 +728,8 @@
 
         // 退出登录
         function logout() {
+            // 清除登录状态
+            localStorage.removeItem('currentLogin');
             document.getElementById('mainPage').style.display = 'none';
             document.getElementById('loginPage').style.display = 'block';
             document.getElementById('loginPwd').value = '';
@@ -729,6 +761,8 @@
             const list = JSON.parse(localStorage.getItem(type) || '[]');
             list.push(data); localStorage.setItem(type, JSON.stringify(list));
             loadList(type); clearInput(type); isAdmin && initChart();
+            // 同步到云端
+            syncDataToCloud();
         }
 
         // 清空输入框
@@ -781,6 +815,13 @@
         function openBedInModal(index) {
             const list = JSON.parse(localStorage.getItem('bed') || '[]');
             const bed = list[index];
+            
+            // 检查床位状态，如果已被占用，显示详情而不是入住弹窗
+            if(bed.status === '占用') {
+                showDetail('bed', index);
+                return;
+            }
+            
             currentBedIndex = index;
             document.getElementById('currentBedNo').value = bed.no;
             document.getElementById('inAnimalName').value = '';
@@ -799,6 +840,7 @@
             if(!animal) return alert('请输入入住动物姓名！');
             
             const list = JSON.parse(localStorage.getItem('bed') || '[]');
+            const bed = list[currentBedIndex];
             list[currentBedIndex].animal = animal;
             list[currentBedIndex].type = type;
             list[currentBedIndex].owner = owner;
@@ -806,9 +848,28 @@
             list[currentBedIndex].status = '占用';
             list[currentBedIndex].time = new Date().toLocaleString();
             localStorage.setItem('bed', JSON.stringify(list));
+            
+            // 同时添加到住院患者管理中
+            const hospitalizedList = JSON.parse(localStorage.getItem('hospitalized') || '[]');
+            const now = new Date().toLocaleString();
+            hospitalizedList.push({
+                name: animal,
+                type: type,
+                owner: owner,
+                bed: bed.no,
+                diagnose: '待填写',
+                drug: '无',
+                fluid: '无',
+                time: now
+            });
+            localStorage.setItem('hospitalized', JSON.stringify(hospitalizedList));
+            
             loadList('bed');
+            loadList('hospitalized');
             closeModal();
             alert('入住登记成功！');
+            // 同步到云端
+            syncDataToCloud();
         }
 
         // 床位出院
@@ -823,6 +884,8 @@
             localStorage.setItem('bed', JSON.stringify(list));
             loadList('bed');
             alert('出院成功！床位已空闲');
+            // 同步到云端
+            syncDataToCloud();
         }
 
         // 显示详情弹窗
@@ -885,6 +948,8 @@
             const list = JSON.parse(localStorage.getItem(type) || '[]');
             list.splice(index, 1); localStorage.setItem(type, JSON.stringify(list));
             loadList(type === 'files' ? 'file' : type); isAdmin && initChart();
+            // 同步到云端
+            syncDataToCloud();
         }
 
         // 修改密码
@@ -906,12 +971,108 @@
             input.onchange = function(e) {
                 const file = e.target.files[0]; const reader = new FileReader();
                 reader.onload = function(ev) {
-                    try {const data = JSON.parse(ev.target.result); for(let key in data) localStorage.setItem(key, JSON.stringify(data[key])); alert('数据导入成功！'); loadAllLists(); isAdmin && initChart();}
-                    catch(err) {alert('导入失败！请选择正确的系统数据文件');}
+                    try {
+                        const data = JSON.parse(ev.target.result);
+                        
+                        // 检查导入的数据格式是否正确
+                        if(!data.account) {
+                            // 兼容旧格式
+                            for(let key in data) {
+                                localStorage.setItem(key, typeof data[key] === 'string' ? data[key] : JSON.stringify(data[key]));
+                            }
+                            alert('数据导入成功！');
+                            loadAllLists();
+                            isAdmin && initChart();
+                        } else {
+                            // 新格式：包含账号信息和患者数据
+                            // 导入账号信息
+                            localStorage.setItem('currentLogin', JSON.stringify(data.account));
+                            
+                            // 导入患者数据
+                            for(let key in data.patients) {
+                                if(data.patients[key]) {
+                                    localStorage.setItem(key, JSON.stringify(data.patients[key]));
+                                }
+                            }
+                            
+                            // 导入文件数据
+                            if(data.files) {
+                                localStorage.setItem('files', JSON.stringify(data.files));
+                            }
+                            
+                            // 刷新界面
+                            loadAllLists();
+                            isAdmin && initChart();
+                            
+                            // 自动登录
+                            const loginInfo = data.account;
+                            currentUser = loginInfo.name;
+                            isAdmin = loginInfo.level === 'admin';
+                            document.getElementById('loginPage').style.display = 'none';
+                            document.getElementById('mainPage').style.display = 'block';
+                            document.getElementById('currentUser').innerText = `当前登录：${currentUser}（${isAdmin?'管理员':'医生'}）`;
+                            
+                            if(isAdmin) {
+                                document.querySelectorAll('.doctor-tab').forEach(item => item.classList.add('hidden'));
+                                document.querySelectorAll('.admin-tab').forEach(item => item.classList.remove('hidden'));
+                                document.getElementById('adminPwdBox').classList.remove('hidden');
+                            } else {
+                                document.querySelectorAll('.doctor-tab').forEach(item => item.classList.remove('hidden'));
+                                document.querySelectorAll('.admin-tab').forEach(item => item.classList.add('hidden'));
+                                document.getElementById('adminPwdBox').classList.add('hidden');
+                            }
+                            
+                            alert('账号数据导入成功！已自动登录并加载所有患者信息。');
+                        }
+                    } catch(err) {
+                        alert('导入失败！请选择正确的账号数据文件。');
+                        console.error(err);
+                    }
                 };
                 reader.readAsText(file);
             };
             input.click();
+        }
+        
+        // 导出数据
+        function exportAllData() {
+            const currentLogin = localStorage.getItem('currentLogin');
+            if(!currentLogin) {
+                alert('请先登录后再导出数据！');
+                return;
+            }
+            
+            const loginInfo = JSON.parse(currentLogin);
+            const username = loginInfo.name;
+            
+            // 导出当前账号的所有相关数据
+            const data = {
+                account: loginInfo,
+                patients: {
+                    outpatient: JSON.parse(localStorage.getItem('outpatient') || '[]'),
+                    emergency: JSON.parse(localStorage.getItem('emergency') || '[]'),
+                    hospitalized: JSON.parse(localStorage.getItem('hospitalized') || '[]'),
+                    bed: JSON.parse(localStorage.getItem('bed') || '[]'),
+                    operation: JSON.parse(localStorage.getItem('operation') || '[]'),
+                    autopsy: JSON.parse(localStorage.getItem('autopsy') || '[]'),
+                    death: JSON.parse(localStorage.getItem('death') || '[]'),
+                    medicalRecord: JSON.parse(localStorage.getItem('medicalRecord') || '[]'),
+                    doctor: JSON.parse(localStorage.getItem('doctor') || '[]'),
+                    check: JSON.parse(localStorage.getItem('check') || '[]')
+                },
+                files: JSON.parse(localStorage.getItem('files') || '[]'),
+                exportDate: new Date().toISOString()
+            };
+            
+            // 创建下载链接
+            const blob = new Blob([JSON.stringify(data, null, 2)], {type: 'application/json'});
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `doctor-${username}-data-${new Date().toISOString().slice(0,10)}.json`;
+            a.click();
+            URL.revokeObjectURL(url);
+            alert('账号数据导出成功！包含该医生的所有患者信息。');
         }
 
         // 清空数据
